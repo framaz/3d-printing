@@ -24,7 +24,16 @@ import Part
 
 DOC_NAME = "plug_puller"
 
-doc = App.getDocument(DOC_NAME)
+try:
+    doc = App.getDocument(DOC_NAME)
+except Exception:
+    doc = None
+if doc is None:
+    # после saveAs документ называется по имени файла — ищем по FileName
+    for _d in App.listDocuments().values():
+        if _d.FileName.replace("\\", "/").endswith("вилки.FCStd"):
+            doc = _d
+            break
 if doc is None:
     doc = App.newDocument(DOC_NAME)
 
@@ -48,7 +57,7 @@ INPUTS = [
     ("plug_body_diameter",       "35.5 mm", "справочно: CEE 7/4, корпус вилки"),
     ("earth_contact_offset",     "90 deg",  "справочно: CEE 7/4, боковые контакты"),
     # --- часть 1: держатель
-    ("holder_diameter",          "70 mm",   "проект: диаметр диска"),
+    ("holder_diameter",          "50 mm",   "проект: диаметр диска"),
     ("holder_thickness",         "5 mm",    "проект: толщина детали"),
     ("plug_collar_diameter",     "40 mm",   "проект: буртик вилки (за него держим)"),
     ("holder_hole_diameter",     "38 mm",   "проект: отверстие диска"),
@@ -62,7 +71,7 @@ INPUTS = [
     ("lever_thickness",          "5 mm",    "проект: толщина рычага (та же плоскость)"),
     ("lever_gap",                "1 mm",    "проект: зазор рычага по диску"),
     ("lever_arm_width",          "10 mm",   "проект: ширина плеча V"),
-    ("lever_v_foot_y",           "50 mm",   "проект: от оси цапф вниз до верха пятки"),
+    ("lever_v_foot_y",           "30 mm",   "проект: от оси цапф вниз до верха пятки"),
     ("lever_foot_width",         "32 mm",   "проект: ширина пятки"),
     ("lever_foot_height",        "10 mm",   "проект: высота пятки"),
     ("lever_foot_mouth",         "12 mm",   "проект: просвет V у пятки"),
@@ -71,11 +80,11 @@ INPUTS = [
     ("lever_pad_spacing",        "9 mm",    "проект: шаг выступов"),
     ("lever_hub_diameter",       "10 mm",   "проект: диаметр ступицы (под цапфу)"),
     ("lever_hub_inset",          "0.5 mm",  "проект: ступица не доходит до кромок обода"),
-    ("lever_handle_length",      "42 mm",   "проект: вылет ручки за обод"),
-    ("lever_handle_width",       "42 mm",   "проект: ширина ручки"),
-    ("lever_handle_corner_radius", "12 mm", "проект: скругление ручки"),
-    ("lever_handle_hole_length", "22 mm",   "проект: окно под палец, длина"),
-    ("lever_handle_hole_width",  "13 mm",   "проект: окно под палец, ширина"),
+    ("lever_handle_length",      "12 mm",   "проект: вылет ручки за обод"),
+    ("lever_handle_width",       "14 mm",   "проект: ширина ручки"),
+    ("lever_handle_corner_radius", "12 mm", "проект: скругление ручки (не больше полуширины)"),
+    ("lever_handle_hole_length", "0 mm",    "проект: окно под палец (0 = нет окна)"),
+    ("lever_handle_hole_width",  "0 mm",    "проект: окно под палец (0 = нет окна)"),
     ("lever_handle_hole_offset", "21 mm",   "проект: центр окна от торца ручки"),
     ("lever_handle_angle",       "15 deg",  "проект: подъём ручки над плоскостью"),
     ("lever_wall_angle",         "15 deg",  "проект: подъём пятки над плоскостью"),
@@ -141,6 +150,7 @@ tooth_w    = V("tooth_width")
 hinge_h    = V("hinge_height")
 pin_d      = V("hinge_pin_diameter")
 pin_end    = V("hinge_pin_end")
+clearance  = V("print_clearance")
 
 # ------------------------------------------------------------------ утилиты
 def box(x0, x1, y0_, y1, z0, z1):
@@ -226,7 +236,7 @@ hub_l    = V("lever_hub_length")
 hub_x    = V("lever_hub_center_x")
 bore_d   = V("hinge_hook_diameter")
 hw       = V("lever_handle_width")
-hr       = V("lever_handle_corner_radius")
+hr       = min(V("lever_handle_corner_radius"), hw / 2.0)   # не больше полуширины
 tip      = V("lever_handle_end")
 hole_ry  = V("lever_handle_hole_length") / 2.0
 hole_rx  = V("lever_handle_hole_width") / 2.0
@@ -263,10 +273,11 @@ mouth += arc(0.0, 0.0, ri, a_deg, 180.0 - a_deg)[1:]
 mouth += [(-mouth_x, -y_foot), (mouth_x, -y_foot)]
 lever = lever.cut(prism_even(mouth, "просвет V", -lever_t, lever_t * 2.0))
 
-# окно под палец
-grip = [(hole_rx * math.cos(math.radians(a)), hole_cy + hole_ry * math.sin(math.radians(a)))
-        for a in range(0, 360, 5)]
-lever = lever.cut(prism_even(grip, "окно", -lever_t, lever_t * 2.0))
+# окно под палец (если задано)
+if hole_ry > 0.0 and hole_rx > 0.0:
+    grip = [(hole_rx * math.cos(math.radians(a)), hole_cy + hole_ry * math.sin(math.radians(a)))
+            for a in range(0, 360, 5)]
+    lever = lever.cut(prism_even(grip, "окно", -lever_t, lever_t * 2.0))
 
 # ступицы (бобышки под цапфы) и отверстия под цапфы
 for sgn in (1, -1):
@@ -371,15 +382,18 @@ def inside(p):
     return holder_shape.isInside(App.Vector(*p), 1e-6, True)
 
 
+z_mid_p  = plate_t / 2.0
+r_pin    = pin_end - 1.0                       # внутри цапфы
+r_tooth  = hole_r - tooth_d / 2.0              # середина зубца по вылету
 probes = [
-    ("центр отверстия z=2.5",    (0.0, 0.0, 2.5), False),
-    ("кольцо (0, 30, 2.5)",      (0.0, 30.0, 2.5), True),
-    ("зубец +X (r=17.2, z=1)",   (17.2, 0.0, 1.0), True),
-    ("над зубцом (r=17.2,z=3)",  (17.2, 0.0, 3.0), False),
-    ("без зубца (r=17.2, y)",    (0.0, 17.2, 1.0), False),
-    ("палец +X (x=41.5)",        (41.5, 0.0, hinge_h), True),
-    ("палец -X (x=-41.5)",       (-41.5, 0.0, hinge_h), True),
-    ("над пальцем",              (41.5, 0.0, hinge_h + pin_d / 2.0 + 0.5), False),
+    ("центр отверстия",        (0.0, 0.0, z_mid_p), False),
+    ("стенка диска",           (0.0, (holder_r + hole_r) / 2.0, z_mid_p), True),
+    ("зубец +X",               (r_tooth, 0.0, tooth_h / 2.0), True),
+    ("над зубцом",             (r_tooth, 0.0, tooth_h + (plate_t - tooth_h) / 2.0), False),
+    ("без зубца по Y",         (0.0, r_tooth, tooth_h / 2.0), False),
+    ("палец +X",               (r_pin, 0.0, hinge_h), True),
+    ("палец -X",               (-r_pin, 0.0, hinge_h), True),
+    ("над пальцем",            (r_pin, 0.0, hinge_h + pin_d / 2.0 + clearance), False),
 ]
 for name, p, expect in probes:
     got = inside(p)
